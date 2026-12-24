@@ -1,53 +1,94 @@
 const http = require("http");
 const fs = require("fs");
 const path = require("path");
+const crypto = require("crypto");
+const nodemailer = require("nodemailer");
 const { Pool } = require("pg");
 
-const pool = new Pool(); // connects using the details in .env
+const pool = new Pool();
+const mailer = nodemailer.createTransport({
+  service: "gmail",
+  auth: { user: process.env.MAIL_USER, pass: process.env.MAIL_PASS }
+});
+const otps = new Map();     // email -> OTP details
+const sessions = new Map(); // token -> email
+
+async function readBody(req) {
+  let body = "";
+  for await (const chunk of req) body += chunk;
+  return JSON.parse(body);
+}
+
+function reply(res, status, text) {
+  res.statusCode = status;
+  res.end(text);
+}
 
 const server = http.createServer(async (req, res) => {
   try {
-    if (req.url === "/trips" && req.method === "POST") {
-      // Save a new trip
-      let body = "";
-      for await (const chunk of req) body += chunk;
-      const trip = JSON.parse(body);
-      const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+    if (req.method === "POST" && (req.url === "/send-otp" || req.url === "/verify-otp")) {
+      const data = await readBody(req);
+      const email = String(data.email).trim().toLowerCase();
+      const saved = otps.get(email);
 
-      if (!trip.name?.trim() || !trip.place?.trim() || !trip.date || trip.date < today) {
-        res.statusCode = 400;
-        res.end("Invalid trip details");
-        return;
-    }
-      const matches = await pool.query(
-       "SELECT name FROM trips WHERE LOWER(place) = LOWER($1) AND travel_date = $2",
-        [trip.place, trip.date]
+      if (!/^[a-z0-9._-]+@vitstudent\.ac\.in$/.test(email)) {
+        reply(res, 400, "Use your VIT student email");
+      } else if (req.url === "/send-otp") {
+        if (saved && Date.now() - saved.sentAt < 60000) {
+          return reply(res, 429, "Wait a minute before trying again");
+        }
+        const otp = String(crypto.randomInt(100000, 1000000));
+        otps.set(email, { otp, sentAt: Date.now(), tries: 0 });
+        await mailer.sendMail({
+          from: process.env.MAIL_USER,
+          to: email,
+          subject: "Your Cab Share OTP",
+          text: "Your OTP is " + otp + ". It is valid for 5 minutes."
+        });
+        reply(res, 200, "OTP sent. Check your inbox and spam.");
+      } else if (saved && Date.now() - saved.sentAt < 300000 && ++saved.tries <= 5 && saved.otp === data.otp) {
+        otps.delete(email);
+        const token = crypto.randomUUID();
+        sessions.set(token, email);
+        reply(res, 200, token);
+      } else {
+        reply(res, 400, "Wrong or expired OTP");
+      }
+    } else if (req.url === "/trips" && req.method === "POST") {
+      if (!sessions.has(req.headers.authorization)) {
+        return reply(res, 401, "Please verify your email first");
+      }
+      const trip = await readBody(req);
+      const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+      if (!trip.name?.trim() || !trip.place?.trim() || !trip.date || trip.date < today ||
+          typeof trip.lat !== "number" || typeof trip.lon !== "number") {
+        return reply(res, 400, "Invalid trip details");
+      }
+            const matches = await pool.query(
+        `SELECT name FROM trips WHERE travel_date = $3 AND
+         6371 * acos(LEAST(1, cos(radians($1)) * cos(radians(lat)) * cos(radians(lon) - radians($2))
+         + sin(radians($1)) * sin(radians(lat)))) <= 2`,
+        [trip.lat, trip.lon, trip.date]
       );
       await pool.query(
-        "INSERT INTO trips (name, place, travel_date) VALUES ($1, $2, $3)",
-        [trip.name, trip.place, trip.date]
-    );
-    res.statusCode = 201;
-    res.end(JSON.stringify(matches.rows));
+        "INSERT INTO trips (name, place, travel_date, lat, lon) VALUES ($1, $2, $3, $4, $5)",
+        [trip.name, trip.place, trip.date, trip.lat, trip.lon]
+      );
+      reply(res, 201, JSON.stringify(matches.rows));
     } else if (req.url === "/trips") {
-      // Send all trips
       const result = await pool.query(
         "SELECT name, place, to_char(travel_date, 'YYYY-MM-DD') AS date FROM trips ORDER BY travel_date"
       );
       res.setHeader("Content-Type", "application/json");
       res.end(JSON.stringify(result.rows));
     } else {
-      // Send the web page
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       res.end(fs.readFileSync(path.join(__dirname, "index.html")));
     }
   } catch (error) {
     console.log(error.message);
-    res.statusCode = 500;
-    res.end("Something went wrong");
+    reply(res, 500, "Something went wrong");
   }
 });
 
-server.listen(3000, () => {
-  console.log("Server running at http://localhost:3000");
-});
+server.listen(3000, () => console.log("Server running at http://localhost:3000"));

@@ -8,6 +8,12 @@
 </style>
 
 <h1>VIT Cab Share</h1>
+<input id="email" placeholder="VIT student email">
+<button onclick="sendOtp()">Send OTP</button>
+<input id="otp" placeholder="Enter OTP">
+<button onclick="verifyOtp()">Verify</button>
+<p id="loginMsg"></p>
+<hr>
 <input id="studentName" placeholder="Your name">
 <input id="place" placeholder="Where are you going?" autocomplete="off">
 <ul id="suggestions"></ul>
@@ -20,16 +26,33 @@
 <script>
   let chosen = null;
   let timer;
-  const placeBox = document.getElementById("place");
-  const suggestions = document.getElementById("suggestions");
+  const get = (id) => document.getElementById(id);
+  const placeBox = get("place");
+  const suggestions = get("suggestions");
 
   const now = new Date();
   const today = now.getFullYear() + "-" +
     String(now.getMonth() + 1).padStart(2, "0") + "-" +
     String(now.getDate()).padStart(2, "0");
-  document.getElementById("date").min = today;
+  get("date").min = today;
 
-  // suggestions while typing
+  async function callLogin(url) {
+    get("loginMsg").innerText = "Please wait...";
+    const response = await fetch(url, {
+      method: "POST",
+      body: JSON.stringify({ email: get("email").value, otp: get("otp").value.trim() })
+    });
+    const text = await response.text();
+    if (url === "/verify-otp" && response.ok) {
+      localStorage.setItem("token", text);
+      get("loginMsg").innerText = "Email verified!";
+    } else {
+      get("loginMsg").innerText = text;
+    }
+  }
+  function sendOtp() { callLogin("/send-otp"); }
+  function verifyOtp() { callLogin("/verify-otp"); }
+
   placeBox.addEventListener("input", () => {
     chosen = null;
     suggestions.innerHTML = "";
@@ -58,26 +81,30 @@
   function addToList(trip) {
     const item = document.createElement("li");
     item.innerText = trip.name + ": " + trip.place + " on " + trip.date;
-    document.getElementById("list").appendChild(item);
+    get("list").appendChild(item);
   }
 
   async function postTrip() {
-    const studentName = document.getElementById("studentName").value.trim();
+    const name = get("studentName").value.trim();
     const place = placeBox.value.trim();
-    const date = document.getElementById("date").value;
-    const result = document.getElementById("result");
+    const date = get("date").value;
+    const result = get("result");
 
-    if (studentName === "" || place === "" || date === "") {
+    if (!name || !place || !date) {
       result.innerText = "Please enter name, destination and date.";
     } else if (date < today) {
       result.innerText = "Please choose today or a future date.";
     } else if (!chosen) {
       result.innerText = "Please pick a place from the suggestions.";
     } else {
-      const trip = { name: studentName, place: place, date: date, lat: chosen.lat, lon: chosen.lon };
-      const response = await fetch("/trips", { method: "POST", body: JSON.stringify(trip) });
+      const trip = { name, place, date, lat: chosen.lat, lon: chosen.lon };
+      const response = await fetch("/trips", {
+        method: "POST",
+        headers: { Authorization: localStorage.getItem("token") || "" },
+        body: JSON.stringify(trip)
+      });
       if (!response.ok) {
-        result.innerText = "Could not post the trip.";
+        result.innerText = await response.text();
         return;
       }
       const matches = await response.json();
@@ -85,19 +112,16 @@
       result.innerText = matches.length === 0
         ? "Trip posted! No matches yet."
         : "Trip posted! Also going: " + matches.map(m => m.name).join(", ");
-      document.getElementById("studentName").value = "";
+      get("studentName").value = "";
       placeBox.value = "";
-      document.getElementById("date").value = "";
+      get("date").value = "";
       chosen = null;
     }
   }
 
   async function loadTrips() {
     const response = await fetch("/trips");
-    for (const trip of await response.json()) {
-      addToList(trip);
-    }
+    for (const trip of await response.json()) addToList(trip);
   }
-
   loadTrips();
 </script>

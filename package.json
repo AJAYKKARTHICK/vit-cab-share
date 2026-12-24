@@ -12,6 +12,7 @@
   "license": "ISC",
   "type": "commonjs",
   "dependencies": {
+    "nodemailer": "^11.1.0",
     "pg": "^8.23.1"
   }
 }
