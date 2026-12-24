@@ -1,0 +1,103 @@
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  body { font-family: Arial, sans-serif; max-width: 400px; margin: 20px auto; padding: 0 15px; }
+  input, button { display: block; width: 100%; box-sizing: border-box; padding: 10px; margin-bottom: 10px; font-size: 16px; }
+  button { background: royalblue; color: white; border: none; border-radius: 6px; }
+  li { margin-bottom: 8px; }
+  #suggestions li { cursor: pointer; border: 1px solid #ccc; border-radius: 6px; padding: 8px; list-style: none; }
+</style>
+
+<h1>VIT Cab Share</h1>
+<input id="studentName" placeholder="Your name">
+<input id="place" placeholder="Where are you going?" autocomplete="off">
+<ul id="suggestions"></ul>
+<input id="date" type="date">
+<button onclick="postTrip()">Post Trip</button>
+<p id="result"></p>
+<h2>Available trips</h2>
+<ul id="list"></ul>
+
+<script>
+  let chosen = null;
+  let timer;
+  const placeBox = document.getElementById("place");
+  const suggestions = document.getElementById("suggestions");
+
+  const now = new Date();
+  const today = now.getFullYear() + "-" +
+    String(now.getMonth() + 1).padStart(2, "0") + "-" +
+    String(now.getDate()).padStart(2, "0");
+  document.getElementById("date").min = today;
+
+  // suggestions while typing
+  placeBox.addEventListener("input", () => {
+    chosen = null;
+    suggestions.innerHTML = "";
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      const text = placeBox.value.trim();
+      if (text.length < 3) return;
+      const response = await fetch("https://photon.komoot.io/api?limit=5&lat=12.97&lon=79.16&q=" + encodeURIComponent(text));
+      const data = await response.json();
+      if (text !== placeBox.value.trim()) return;
+      suggestions.innerHTML = "";
+      for (const f of data.features) {
+        const p = f.properties;
+        const item = document.createElement("li");
+        item.innerText = [p.name, p.city, p.state].filter(Boolean).join(", ");
+        item.onclick = () => {
+          chosen = { lon: f.geometry.coordinates[0], lat: f.geometry.coordinates[1] };
+          placeBox.value = item.innerText;
+          suggestions.innerHTML = "";
+        };
+        suggestions.appendChild(item);
+      }
+    }, 500);
+  });
+
+  function addToList(trip) {
+    const item = document.createElement("li");
+    item.innerText = trip.name + ": " + trip.place + " on " + trip.date;
+    document.getElementById("list").appendChild(item);
+  }
+
+  async function postTrip() {
+    const studentName = document.getElementById("studentName").value.trim();
+    const place = placeBox.value.trim();
+    const date = document.getElementById("date").value;
+    const result = document.getElementById("result");
+
+    if (studentName === "" || place === "" || date === "") {
+      result.innerText = "Please enter name, destination and date.";
+    } else if (date < today) {
+      result.innerText = "Please choose today or a future date.";
+    } else if (!chosen) {
+      result.innerText = "Please pick a place from the suggestions.";
+    } else {
+      const trip = { name: studentName, place: place, date: date, lat: chosen.lat, lon: chosen.lon };
+      const response = await fetch("/trips", { method: "POST", body: JSON.stringify(trip) });
+      if (!response.ok) {
+        result.innerText = "Could not post the trip.";
+        return;
+      }
+      const matches = await response.json();
+      addToList(trip);
+      result.innerText = matches.length === 0
+        ? "Trip posted! No matches yet."
+        : "Trip posted! Also going: " + matches.map(m => m.name).join(", ");
+      document.getElementById("studentName").value = "";
+      placeBox.value = "";
+      document.getElementById("date").value = "";
+      chosen = null;
+    }
+  }
+
+  async function loadTrips() {
+    const response = await fetch("/trips");
+    for (const trip of await response.json()) {
+      addToList(trip);
+    }
+  }
+
+  loadTrips();
+</script>
