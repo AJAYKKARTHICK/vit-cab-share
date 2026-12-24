@@ -55,29 +55,32 @@ const server = http.createServer(async (req, res) => {
         reply(res, 400, "Wrong or expired OTP");
       }
     } else if (req.url === "/trips" && req.method === "POST") {
-      if (!sessions.has(req.headers.authorization)) {
-        return reply(res, 401, "Please verify your email first");
-      }
+      const email = sessions.get(req.headers.authorization);
+      if (!email) return reply(res, 401, "Please verify your email first");
+
       const trip = await readBody(req);
       const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
       if (!trip.name?.trim() || !trip.place?.trim() || !trip.date || trip.date < today ||
           typeof trip.lat !== "number" || typeof trip.lon !== "number") {
         return reply(res, 400, "Invalid trip details");
       }
-            const matches = await pool.query(
+      if (!Number.isInteger(trip.seats) || trip.seats < 1 || trip.seats > 5) {
+        return reply(res, 400, "Seats must be 1 to 5");
+      }
+      const matches = await pool.query(
         `SELECT name FROM trips WHERE travel_date = $3 AND
          6371 * acos(LEAST(1, cos(radians($1)) * cos(radians(lat)) * cos(radians(lon) - radians($2))
          + sin(radians($1)) * sin(radians(lat)))) <= 2`,
         [trip.lat, trip.lon, trip.date]
       );
       await pool.query(
-        "INSERT INTO trips (name, place, travel_date, lat, lon) VALUES ($1, $2, $3, $4, $5)",
-        [trip.name, trip.place, trip.date, trip.lat, trip.lon]
+        "INSERT INTO trips (name, place, travel_date, lat, lon, owner_email, seats) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        [trip.name, trip.place, trip.date, trip.lat, trip.lon, email, trip.seats]
       );
       reply(res, 201, JSON.stringify(matches.rows));
     } else if (req.url === "/trips") {
       const result = await pool.query(
-        "SELECT name, place, to_char(travel_date, 'YYYY-MM-DD') AS date FROM trips ORDER BY travel_date"
+        "SELECT name, place, to_char(travel_date, 'YYYY-MM-DD') AS date, seats FROM trips ORDER BY travel_date"
       );
       res.setHeader("Content-Type", "application/json");
       res.end(JSON.stringify(result.rows));

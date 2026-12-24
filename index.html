@@ -18,6 +18,7 @@
 <input id="place" placeholder="Where are you going?" autocomplete="off">
 <ul id="suggestions"></ul>
 <input id="date" type="date">
+<input id="seats" type="number" min="1" max="5" placeholder="Free seats (1-5)">
 <button onclick="postTrip()">Post Trip</button>
 <p id="result"></p>
 <h2>Available trips</h2>
@@ -80,7 +81,8 @@
 
   function addToList(trip) {
     const item = document.createElement("li");
-    item.innerText = trip.name + ": " + trip.place + " on " + trip.date;
+    item.innerText = trip.name + ": " + trip.place + " on " + trip.date +
+      (trip.seats != null ? " (" + trip.seats + " seats)" : "");
     get("list").appendChild(item);
   }
 
@@ -88,6 +90,7 @@
     const name = get("studentName").value.trim();
     const place = placeBox.value.trim();
     const date = get("date").value;
+    const seats = Number(get("seats").value);
     const result = get("result");
 
     if (!name || !place || !date) {
@@ -96,8 +99,10 @@
       result.innerText = "Please choose today or a future date.";
     } else if (!chosen) {
       result.innerText = "Please pick a place from the suggestions.";
+    } else if (!Number.isInteger(seats) || seats < 1 || seats > 5) {
+      result.innerText = "Free seats must be 1 to 5.";
     } else {
-      const trip = { name, place, date, lat: chosen.lat, lon: chosen.lon };
+      const trip = { name, place, date, seats, lat: chosen.lat, lon: chosen.lon };
       const response = await fetch("/trips", {
         method: "POST",
         headers: { Authorization: localStorage.getItem("token") || "" },
@@ -115,6 +120,7 @@
       get("studentName").value = "";
       placeBox.value = "";
       get("date").value = "";
+      get("seats").value = "";
       chosen = null;
     }
   }
