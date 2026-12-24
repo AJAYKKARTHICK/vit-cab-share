@@ -83,6 +83,22 @@
     const item = document.createElement("li");
     item.innerText = trip.name + ": " + trip.place + " on " + trip.date +
       (trip.seats != null ? " (" + trip.seats + " seats)" : "");
+
+    if (trip.seats > 0 && trip.date >= today) {
+      const button = document.createElement("button");
+      button.innerText = "Request to join";
+      button.onclick = async () => {
+        button.disabled = true;
+        const response = await fetch("/join", {
+          method: "POST",
+          headers: { Authorization: localStorage.getItem("token") || "" },
+          body: JSON.stringify({ tripId: trip.id })
+        });
+        alert(await response.text());
+        button.disabled = false;
+      };
+      item.appendChild(button);
+    }
     get("list").appendChild(item);
   }
 
@@ -113,7 +129,7 @@
         return;
       }
       const matches = await response.json();
-      addToList(trip);
+      await loadTrips();
       result.innerText = matches.length === 0
         ? "Trip posted! No matches yet."
         : "Trip posted! Also going: " + matches.map(m => m.name).join(", ");
@@ -127,7 +143,9 @@
 
   async function loadTrips() {
     const response = await fetch("/trips");
-    for (const trip of await response.json()) addToList(trip);
+    const trips = await response.json();
+    get("list").innerHTML = "";
+    for (const trip of trips) addToList(trip);
   }
   loadTrips();
 </script>

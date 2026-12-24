@@ -24,6 +24,10 @@ function reply(res, status, text) {
   res.end(text);
 }
 
+function todayInIndia() {
+  return new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+}
+
 const server = http.createServer(async (req, res) => {
   try {
     if (req.method === "POST" && (req.url === "/send-otp" || req.url === "/verify-otp")) {
@@ -54,13 +58,35 @@ const server = http.createServer(async (req, res) => {
       } else {
         reply(res, 400, "Wrong or expired OTP");
       }
+    } else if (req.url === "/join" && req.method === "POST") {
+      const email = sessions.get(req.headers.authorization);
+      if (!email) return reply(res, 401, "Please verify your email first");
+      const { tripId } = await readBody(req);
+      if (!Number.isInteger(tripId)) return reply(res, 400, "Invalid trip");
+
+      const added = await pool.query(
+        `INSERT INTO join_requests (trip_id, requester_email)
+         SELECT id, $2::text FROM trips
+         WHERE id = $1 AND owner_email <> $2::text AND seats > 0 AND travel_date >= $3
+         ON CONFLICT DO NOTHING RETURNING trip_id`,
+        [tripId, email, todayInIndia()]
+      );
+      if (added.rowCount === 0) return reply(res, 400, "You can't request this trip");
+
+      const owner = await pool.query("SELECT owner_email FROM trips WHERE id = $1", [tripId]);
+      await mailer.sendMail({
+        from: process.env.MAIL_USER,
+        to: owner.rows[0].owner_email,
+        subject: "New Cab Share join request",
+        text: "A verified VIT student wants to join your trip."
+      });
+      reply(res, 201, "Request sent!");
     } else if (req.url === "/trips" && req.method === "POST") {
       const email = sessions.get(req.headers.authorization);
       if (!email) return reply(res, 401, "Please verify your email first");
 
       const trip = await readBody(req);
-      const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
-      if (!trip.name?.trim() || !trip.place?.trim() || !trip.date || trip.date < today ||
+      if (!trip.name?.trim() || !trip.place?.trim() || !trip.date || trip.date < todayInIndia() ||
           typeof trip.lat !== "number" || typeof trip.lon !== "number") {
         return reply(res, 400, "Invalid trip details");
       }
@@ -80,7 +106,7 @@ const server = http.createServer(async (req, res) => {
       reply(res, 201, JSON.stringify(matches.rows));
     } else if (req.url === "/trips") {
       const result = await pool.query(
-        "SELECT name, place, to_char(travel_date, 'YYYY-MM-DD') AS date, seats FROM trips ORDER BY travel_date"
+        "SELECT id, name, place, to_char(travel_date, 'YYYY-MM-DD') AS date, seats FROM trips ORDER BY travel_date"
       );
       res.setHeader("Content-Type", "application/json");
       res.end(JSON.stringify(result.rows));
