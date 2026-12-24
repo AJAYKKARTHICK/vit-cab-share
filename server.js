@@ -10,8 +10,7 @@ const mailer = nodemailer.createTransport({
   service: "gmail",
   auth: { user: process.env.MAIL_USER, pass: process.env.MAIL_PASS }
 });
-const otps = new Map();     // email -> OTP details
-const sessions = new Map(); // token -> email
+const otps = new Map(); // email -> OTP details
 
 async function readBody(req) {
   let body = "";
@@ -34,10 +33,20 @@ function sendMail(to, subject, text) {
 
 const server = http.createServer(async (req, res) => {
   try {
-    const email = sessions.get(req.headers.authorization); // logged-in user, if any
     const isPost = req.method === "POST";
+    const token = req.headers.authorization;
+    let email; // logged-in user, if any
+    if (token) {
+      const found = await pool.query(
+        "SELECT email FROM sessions WHERE token = $1 AND expires_at > now()", [token]);
+      email = found.rows[0]?.email;
+    }
 
-    if (isPost && (req.url === "/send-otp" || req.url === "/verify-otp")) {
+    if (isPost && req.url === "/logout") {
+      await pool.query("DELETE FROM sessions WHERE token = $1", [token || ""]);
+      reply(res, 200, "Logged out");
+
+    } else if (isPost && (req.url === "/send-otp" || req.url === "/verify-otp")) {
       const data = await readBody(req);
       const address = String(data.email).trim().toLowerCase();
       const saved = otps.get(address);
@@ -54,15 +63,16 @@ const server = http.createServer(async (req, res) => {
         reply(res, 200, "OTP sent. Check your inbox and spam.");
       } else if (saved && Date.now() - saved.sentAt < 300000 && ++saved.tries <= 5 && saved.otp === data.otp) {
         otps.delete(address);
-        const token = crypto.randomUUID();
-        sessions.set(token, address);
-        reply(res, 200, token);
+        const newToken = crypto.randomUUID();
+        await pool.query(
+          "INSERT INTO sessions (token, email, expires_at) VALUES ($1, $2, now() + interval '7 days')",
+          [newToken, address]);
+        reply(res, 200, newToken);
       } else {
         reply(res, 400, "Wrong or expired OTP");
       }
 
     } else if (req.url === "/trips" && !isPost) {
-      // only today and future trips
       const result = await pool.query(
         `SELECT id, name, place, to_char(travel_date, 'YYYY-MM-DD') AS date, seats,
          COALESCE(owner_email = $2, false) AS mine

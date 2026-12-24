@@ -12,6 +12,7 @@
 <button onclick="sendOtp()">Send OTP</button>
 <input id="otp" placeholder="Enter OTP">
 <button onclick="verifyOtp()">Verify</button>
+<button onclick="logout()">Logout</button>
 <p id="loginMsg"></p>
 <hr>
 <input id="studentName" placeholder="Your name">
@@ -59,6 +60,14 @@
   function sendOtp() { callLogin("/send-otp"); }
   function verifyOtp() { callLogin("/verify-otp"); }
 
+  async function logout() {
+    await fetch("/logout", { method: "POST", headers: auth() });
+    localStorage.removeItem("token");
+    get("loginMsg").innerText = "Logged out";
+    loadTrips();
+    loadRequests();
+  }
+
   placeBox.addEventListener("input", () => {
     chosen = null;
     suggestions.innerHTML = "";
@@ -84,7 +93,6 @@
     }, 500);
   });
 
-  // sends an action, shows the reply, refreshes both lists
   async function act(url, data) {
     const response = await fetch(url, { method: "POST", headers: auth(), body: JSON.stringify(data) });
     alert(await response.text());
