@@ -21,6 +21,8 @@
 <input id="seats" type="number" min="1" max="5" placeholder="Free seats (1-5)">
 <button onclick="postTrip()">Post Trip</button>
 <p id="result"></p>
+<h2>Requests for your trips</h2>
+<ul id="requests"></ul>
 <h2>Available trips</h2>
 <ul id="list"></ul>
 
@@ -148,4 +150,27 @@
     for (const trip of trips) addToList(trip);
   }
   loadTrips();
+  async function loadRequests() {
+  const headers = { Authorization: localStorage.getItem("token") || "" };
+  const response = await fetch("/requests", { headers });
+  get("requests").innerHTML = "";
+  if (!response.ok) return;
+  for (const r of await response.json()) {
+    const item = document.createElement("li");
+    item.innerText = "A student wants to join: " + r.place;
+    for (const accept of [true, false]) {
+      const button = document.createElement("button");
+      button.innerText = accept ? "Accept" : "Reject";
+      button.onclick = async () => {
+        const res = await fetch("/decide", { method: "POST", headers, body: JSON.stringify({ requestId: r.id, accept }) });
+        alert(await res.text());
+        loadRequests();
+        loadTrips();
+      };
+      item.appendChild(button);
+    }
+    get("requests").appendChild(item);
+  }
+}
+loadRequests();
 </script>

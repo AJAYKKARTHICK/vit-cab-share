@@ -58,6 +58,47 @@ const server = http.createServer(async (req, res) => {
       } else {
         reply(res, 400, "Wrong or expired OTP");
       }
+      } else if (req.url === "/requests") {
+  const email = sessions.get(req.headers.authorization);
+  if (!email) return reply(res, 401, "Please verify your email first");
+  const result = await pool.query(
+    `SELECT r.id, t.place FROM join_requests r JOIN trips t ON t.id = r.trip_id
+     WHERE t.owner_email = $1 AND r.status = 'pending'`, [email]);
+  reply(res, 200, JSON.stringify(result.rows));
+} else if (req.url === "/decide" && req.method === "POST") {
+  const email = sessions.get(req.headers.authorization);
+  if (!email) return reply(res, 401, "Please verify your email first");
+  const { requestId, accept } = await readBody(req);
+  const client = await pool.connect();
+  let requester;
+  try {
+    await client.query("BEGIN");
+    const found = await client.query(
+      `SELECT r.trip_id, r.requester_email, t.seats FROM join_requests r
+       JOIN trips t ON t.id = r.trip_id
+       WHERE r.id = $1 AND t.owner_email = $2 AND r.status = 'pending' FOR UPDATE`,
+      [requestId, email]);
+    const row = found.rows[0];
+    if (!row || (accept && row.seats < 1)) {
+      await client.query("ROLLBACK");
+      return reply(res, 400, "Request not available or cab is full");
+    }
+    await client.query("UPDATE join_requests SET status = $1 WHERE id = $2",
+      [accept ? "accepted" : "rejected", requestId]);
+    if (accept) await client.query("UPDATE trips SET seats = seats - 1 WHERE id = $1", [row.trip_id]);
+    await client.query("COMMIT");
+    requester = row.requester_email;
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+  if (accept) {
+    await mailer.sendMail({ from: process.env.MAIL_USER, to: requester, subject: "Cab request accepted", text: "Contact the trip owner: " + email });
+    await mailer.sendMail({ from: process.env.MAIL_USER, to: email, subject: "You accepted a rider", text: "Contact the rider: " + requester });
+  }
+  reply(res, 200, accept ? "Accepted" : "Rejected");
     } else if (req.url === "/join" && req.method === "POST") {
       const email = sessions.get(req.headers.authorization);
       if (!email) return reply(res, 401, "Please verify your email first");
