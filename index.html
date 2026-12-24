@@ -32,6 +32,7 @@
   const get = (id) => document.getElementById(id);
   const placeBox = get("place");
   const suggestions = get("suggestions");
+  const auth = () => ({ Authorization: localStorage.getItem("token") || "" });
 
   const now = new Date();
   const today = now.getFullYear() + "-" +
@@ -49,6 +50,8 @@
     if (url === "/verify-otp" && response.ok) {
       localStorage.setItem("token", text);
       get("loginMsg").innerText = "Email verified!";
+      loadTrips();
+      loadRequests();
     } else {
       get("loginMsg").innerText = text;
     }
@@ -81,25 +84,31 @@
     }, 500);
   });
 
+  // sends an action, shows the reply, refreshes both lists
+  async function act(url, data) {
+    const response = await fetch(url, { method: "POST", headers: auth(), body: JSON.stringify(data) });
+    alert(await response.text());
+    loadTrips();
+    loadRequests();
+  }
+
+  function addButton(parent, label, onClick) {
+    const button = document.createElement("button");
+    button.innerText = label;
+    button.onclick = onClick;
+    parent.appendChild(button);
+  }
+
   function addToList(trip) {
     const item = document.createElement("li");
     item.innerText = trip.name + ": " + trip.place + " on " + trip.date +
       (trip.seats != null ? " (" + trip.seats + " seats)" : "");
-
-    if (trip.seats > 0 && trip.date >= today) {
-      const button = document.createElement("button");
-      button.innerText = "Request to join";
-      button.onclick = async () => {
-        button.disabled = true;
-        const response = await fetch("/join", {
-          method: "POST",
-          headers: { Authorization: localStorage.getItem("token") || "" },
-          body: JSON.stringify({ tripId: trip.id })
-        });
-        alert(await response.text());
-        button.disabled = false;
-      };
-      item.appendChild(button);
+    if (trip.mine) {
+      addButton(item, "Cancel trip", () => {
+        if (confirm("Cancel this trip?")) act("/cancel", { tripId: trip.id });
+      });
+    } else if (trip.seats > 0) {
+      addButton(item, "Request to join", () => act("/join", { tripId: trip.id }));
     }
     get("list").appendChild(item);
   }
@@ -121,11 +130,7 @@
       result.innerText = "Free seats must be 1 to 5.";
     } else {
       const trip = { name, place, date, seats, lat: chosen.lat, lon: chosen.lon };
-      const response = await fetch("/trips", {
-        method: "POST",
-        headers: { Authorization: localStorage.getItem("token") || "" },
-        body: JSON.stringify(trip)
-      });
+      const response = await fetch("/trips", { method: "POST", headers: auth(), body: JSON.stringify(trip) });
       if (!response.ok) {
         result.innerText = await response.text();
         return;
@@ -144,33 +149,25 @@
   }
 
   async function loadTrips() {
-    const response = await fetch("/trips");
+    const response = await fetch("/trips", { headers: auth() });
     const trips = await response.json();
     get("list").innerHTML = "";
     for (const trip of trips) addToList(trip);
   }
-  loadTrips();
+
   async function loadRequests() {
-  const headers = { Authorization: localStorage.getItem("token") || "" };
-  const response = await fetch("/requests", { headers });
-  get("requests").innerHTML = "";
-  if (!response.ok) return;
-  for (const r of await response.json()) {
-    const item = document.createElement("li");
-    item.innerText = "A student wants to join: " + r.place;
-    for (const accept of [true, false]) {
-      const button = document.createElement("button");
-      button.innerText = accept ? "Accept" : "Reject";
-      button.onclick = async () => {
-        const res = await fetch("/decide", { method: "POST", headers, body: JSON.stringify({ requestId: r.id, accept }) });
-        alert(await res.text());
-        loadRequests();
-        loadTrips();
-      };
-      item.appendChild(button);
+    const response = await fetch("/requests", { headers: auth() });
+    get("requests").innerHTML = "";
+    if (!response.ok) return;
+    for (const r of await response.json()) {
+      const item = document.createElement("li");
+      item.innerText = "A student wants to join: " + r.place;
+      addButton(item, "Accept", () => act("/decide", { requestId: r.id, accept: true }));
+      addButton(item, "Reject", () => act("/decide", { requestId: r.id, accept: false }));
+      get("requests").appendChild(item);
     }
-    get("requests").appendChild(item);
   }
-}
-loadRequests();
+
+  loadTrips();
+  loadRequests();
 </script>
