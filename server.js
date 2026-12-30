@@ -5,7 +5,9 @@ const crypto = require("crypto");
 const nodemailer = require("nodemailer");
 const { Pool } = require("pg");
 
-const pool = new Pool();
+const pool = new Pool(
+  process.env.DATABASE_URL ? { connectionString: process.env.DATABASE_URL } : {}
+);
 const mailer = nodemailer.createTransport({
   service: "gmail",
   auth: { user: process.env.MAIL_USER, pass: process.env.MAIL_PASS }
@@ -31,6 +33,12 @@ function sendMail(to, subject, text) {
   return mailer.sendMail({ from: process.env.MAIL_USER, to, subject, text });
 }
 
+// in-app alert now, email in the background so the user is not kept waiting
+async function notify(to, message) {
+  await pool.query("INSERT INTO notifications (email, text) VALUES ($1, $2)", [to, message]);
+  sendMail(to, "VIT Cab Share", message).catch((error) => console.log(error.message));
+}
+
 const server = http.createServer(async (req, res) => {
   try {
     const isPost = req.method === "POST";
@@ -38,7 +46,7 @@ const server = http.createServer(async (req, res) => {
     let email; // logged-in user, if any
     if (token) {
       const found = await pool.query(
-        "SELECT email FROM sessions WHERE token = $1 AND expires_at > now()", [token]);
+        "UPDATE sessions SET expires_at = now() + interval '30 days' WHERE token = $1 AND expires_at > now() RETURNING email", [token]);
       email = found.rows[0]?.email;
     }
 
@@ -65,7 +73,7 @@ const server = http.createServer(async (req, res) => {
         otps.delete(address);
         const newToken = crypto.randomUUID();
         await pool.query(
-          "INSERT INTO sessions (token, email, expires_at) VALUES ($1, $2, now() + interval '7 days')",
+          "INSERT INTO sessions (token, email, expires_at) VALUES ($1, $2, now() + interval '30 days')",
           [newToken, address]);
         reply(res, 200, newToken);
       } else {
@@ -73,38 +81,54 @@ const server = http.createServer(async (req, res) => {
       }
 
     } else if (req.url === "/trips" && !isPost) {
+      if (!email) return reply(res, 401, "Please verify your email first");
       const result = await pool.query(
-        `SELECT id, name, place, to_char(travel_date, 'YYYY-MM-DD') AS date, seats,
-         COALESCE(owner_email = $2, false) AS mine
-         FROM trips WHERE travel_date >= $1 ORDER BY travel_date`,
-        [todayInIndia(), email || null]
+        `SELECT id, name, place, to_char(travel_date, 'YYYY-MM-DD') AS date,
+         to_char(travel_time, 'HH24:MI') AS time, seats,
+         COALESCE(owner_email = $2, false) AS mine,
+         EXISTS (SELECT 1 FROM join_requests r WHERE r.trip_id = trips.id
+                 AND r.requester_email = $2 AND r.status = 'accepted') AS joined
+         FROM trips WHERE travel_date >= $1 ORDER BY travel_date, travel_time`,
+        [todayInIndia(), email]
       );
       res.setHeader("Content-Type", "application/json");
       res.end(JSON.stringify(result.rows));
 
-    } else if (["/trips", "/join", "/requests", "/decide", "/cancel"].includes(req.url)) {
+    } else if (["/trips", "/join", "/requests", "/decide", "/cancel", "/messages", "/send", "/alerts"].includes(req.url)) {
       if (!email) return reply(res, 401, "Please verify your email first");
 
       if (req.url === "/trips") {
         const trip = await readBody(req);
-        if (!trip.name?.trim() || !trip.place?.trim() || !trip.date || trip.date < todayInIndia() ||
+        if (!trip.name?.trim() || trip.name.length > 50 || !trip.place?.trim() || trip.place.length > 200 || !trip.date || trip.date < todayInIndia() ||
             typeof trip.lat !== "number" || typeof trip.lon !== "number") {
           return reply(res, 400, "Invalid trip details");
         }
         if (!Number.isInteger(trip.seats) || trip.seats < 1 || trip.seats > 5) {
           return reply(res, 400, "Seats must be 1 to 5");
         }
+        if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(trip.time)) {
+          return reply(res, 400, "Choose a departure time");
+        }
+        // same date, within 1 hour and 2 km
         const matches = await pool.query(
-          `SELECT name FROM trips WHERE travel_date = $3 AND
-           6371 * acos(LEAST(1, cos(radians($1)) * cos(radians(lat)) * cos(radians(lon) - radians($2))
+          `SELECT name FROM trips WHERE travel_date = $3
+           AND abs(extract(epoch FROM travel_time - $4::time)) <= 3600
+           AND 6371 * acos(LEAST(1, cos(radians($1)) * cos(radians(lat)) * cos(radians(lon) - radians($2))
            + sin(radians($1)) * sin(radians(lat)))) <= 2`,
-          [trip.lat, trip.lon, trip.date]
+          [trip.lat, trip.lon, trip.date, trip.time]
         );
         await pool.query(
-          "INSERT INTO trips (name, place, travel_date, lat, lon, owner_email, seats) VALUES ($1, $2, $3, $4, $5, $6, $7)",
-          [trip.name, trip.place, trip.date, trip.lat, trip.lon, email, trip.seats]
+          "INSERT INTO trips (name, place, travel_date, travel_time, lat, lon, owner_email, seats) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+          [trip.name, trip.place, trip.date, trip.time, trip.lat, trip.lon, email, trip.seats]
         );
         reply(res, 201, JSON.stringify(matches.rows));
+
+      } else if (req.url === "/alerts") {
+        const { seen } = await readBody(req);
+        if (seen) await pool.query("UPDATE notifications SET seen = true WHERE email = $1", [email]);
+        const result = await pool.query(
+          "SELECT text, seen FROM notifications WHERE email = $1 ORDER BY id DESC LIMIT 20", [email]);
+        reply(res, 200, JSON.stringify(result.rows));
 
       } else if (req.url === "/join") {
         const { tripId } = await readBody(req);
@@ -118,12 +142,12 @@ const server = http.createServer(async (req, res) => {
         );
         if (added.rowCount === 0) return reply(res, 400, "You can't request this trip");
         const owner = await pool.query("SELECT owner_email FROM trips WHERE id = $1", [tripId]);
-        await sendMail(owner.rows[0].owner_email, "New Cab Share join request", "A verified VIT student wants to join your trip.");
+        await notify(owner.rows[0].owner_email, "Someone wants to join your trip. Check Requests.");
         reply(res, 201, "Request sent!");
 
       } else if (req.url === "/requests") {
         const result = await pool.query(
-          `SELECT r.id, t.place FROM join_requests r JOIN trips t ON t.id = r.trip_id
+          `SELECT r.id, t.place, split_part(r.requester_email, '.', 1) AS who FROM join_requests r JOIN trips t ON t.id = r.trip_id
            WHERE t.owner_email = $1 AND r.status = 'pending' AND t.travel_date >= $2`,
           [email, todayInIndia()]
         );
@@ -133,15 +157,49 @@ const server = http.createServer(async (req, res) => {
         const { tripId } = await readBody(req);
         const riders = await pool.query(
           `SELECT r.requester_email FROM join_requests r JOIN trips t ON t.id = r.trip_id
-           WHERE t.id = $1 AND t.owner_email = $2 AND r.status = 'accepted'`,
+           WHERE t.id = $1 AND t.owner_email = $2 AND r.status IN ('accepted', 'pending')`,
           [tripId, email]
         );
         const deleted = await pool.query("DELETE FROM trips WHERE id = $1 AND owner_email = $2", [tripId, email]);
         if (deleted.rowCount === 0) return reply(res, 403, "You can cancel only your own trip");
         for (const rider of riders.rows) {
-          await sendMail(rider.requester_email, "Cab trip cancelled", "A trip you joined has been cancelled.");
+          await notify(rider.requester_email, "A trip you joined or requested was cancelled.");
         }
         reply(res, 200, "Trip cancelled");
+
+      } else if (req.url === "/messages" || req.url === "/send") {
+        const { tripId, text } = await readBody(req);
+        if (!Number.isInteger(tripId)) return reply(res, 400, "Invalid trip");
+        // only the owner and accepted riders can read or send
+        const allowed = await pool.query(
+          `SELECT 1 FROM trips t WHERE t.id = $1 AND (t.owner_email = $2 OR EXISTS
+           (SELECT 1 FROM join_requests r WHERE r.trip_id = t.id
+            AND r.requester_email = $2 AND r.status = 'accepted'))`,
+          [tripId, email]
+        );
+        if (allowed.rowCount === 0) return reply(res, 403, "You are not part of this trip");
+
+        if (req.url === "/send") {
+          const message = String(text || "").trim();
+          if (!message || message.length > 500) return reply(res, 400, "Write 1 to 500 characters");
+          await pool.query("INSERT INTO messages (trip_id, sender_email, text) VALUES ($1, $2, $3)",
+            [tripId, email, message]);
+          await pool.query(
+            `INSERT INTO notifications (email, text)
+             SELECT m.member, 'New chat message for your trip to ' || t.place FROM trips t,
+             LATERAL (SELECT t.owner_email AS member UNION SELECT requester_email FROM join_requests
+                      WHERE trip_id = t.id AND status = 'accepted') m
+             WHERE t.id = $1 AND m.member <> $2`, [tripId, email]);
+          reply(res, 201, "Sent");
+        } else {
+          const result = await pool.query(
+            `SELECT split_part(sender_email, '.', 1) AS sender, text,
+             to_char(sent_at AT TIME ZONE 'Asia/Kolkata', 'DD Mon HH24:MI') AS at
+             FROM messages WHERE trip_id = $1 ORDER BY id`,
+            [tripId]
+          );
+          reply(res, 200, JSON.stringify(result.rows));
+        }
 
       } else {
         const { requestId, accept } = await readBody(req);
@@ -172,8 +230,10 @@ const server = http.createServer(async (req, res) => {
           client.release();
         }
         if (accept) {
-          await sendMail(requester, "Cab request accepted", "Contact the trip owner: " + email);
-          await sendMail(email, "You accepted a rider", "Contact the rider: " + requester);
+          await notify(requester, "Your request was accepted. Open the chat. Owner: " + email);
+          await notify(email, "You accepted a rider: " + requester);
+        } else {
+          await notify(requester, "Your join request was not accepted.");
         }
         reply(res, 200, accept ? "Accepted" : "Rejected");
       }

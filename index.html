@@ -1,3 +1,4 @@
+<meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
   body { font-family: Arial, sans-serif; max-width: 400px; margin: 20px auto; padding: 0 15px; }
@@ -5,27 +6,53 @@
   button { background: royalblue; color: white; border: none; border-radius: 6px; }
   li { margin-bottom: 8px; }
   #suggestions li { cursor: pointer; border: 1px solid #ccc; border-radius: 6px; padding: 8px; list-style: none; }
+  nav { display: flex; gap: 6px; }
+  [hidden] { display: none !important; }
 </style>
 
 <h1>VIT Cab Share</h1>
-<input id="email" placeholder="VIT student email">
-<button onclick="sendOtp()">Send OTP</button>
-<input id="otp" placeholder="Enter OTP">
-<button onclick="verifyOtp()">Verify</button>
-<button onclick="logout()">Logout</button>
-<p id="loginMsg"></p>
-<hr>
-<input id="studentName" placeholder="Your name">
-<input id="place" placeholder="Where are you going?" autocomplete="off">
-<ul id="suggestions"></ul>
-<input id="date" type="date">
-<input id="seats" type="number" min="1" max="5" placeholder="Free seats (1-5)">
-<button onclick="postTrip()">Post Trip</button>
-<p id="result"></p>
-<h2>Requests for your trips</h2>
-<ul id="requests"></ul>
-<h2>Available trips</h2>
-<ul id="list"></ul>
+
+<section id="login" hidden>
+  <p>Verify your VIT email to continue.</p>
+  <input id="email" placeholder="VIT student email">
+  <button onclick="sendOtp()">Send OTP</button>
+  <input id="otp" placeholder="Enter OTP">
+  <button onclick="verifyOtp()">Verify</button>
+  <p id="loginMsg"></p>
+</section>
+
+<div id="app" hidden>
+  <nav>
+    <button onclick="show('find')">Find</button>
+    <button onclick="show('post')">Post</button>
+    <button onclick="show('requestsPage')">Requests</button>
+    <button id="alertsTab" onclick="show('alertsPage')">Alerts</button>
+  </nav>
+
+  <section id="find"><h2>Available trips</h2><ul id="list"></ul><button onclick="logout()">Logout</button></section>
+
+  <section id="post" hidden>
+    <input id="studentName" placeholder="Your name" maxlength="50">
+    <input id="place" placeholder="Where are you going?" autocomplete="off">
+    <ul id="suggestions"></ul>
+    <input id="date" type="date">
+    <input id="time" type="time">
+    <input id="seats" type="number" min="1" max="5" placeholder="Free seats (1-5)">
+    <button onclick="postTrip()">Post Trip</button>
+    <p id="result"></p>
+  </section>
+
+  <section id="requestsPage" hidden><h2>Requests for your trips</h2><ul id="requests"></ul></section>
+  <section id="alertsPage" hidden><h2>Alerts</h2><ul id="alerts"></ul></section>
+
+  <section id="chat" hidden>
+    <h2 id="chatTitle"></h2>
+    <ul id="messages"></ul>
+    <input id="chatText" maxlength="500" placeholder="Type a message">
+    <button onclick="sendMessage()">Send</button>
+    <button onclick="closeChat()">Back</button>
+  </section>
+</div>
 
 <script>
   let chosen = null;
@@ -41,6 +68,30 @@
     String(now.getDate()).padStart(2, "0");
   get("date").min = today;
 
+  const pages = ["find", "post", "requestsPage", "alertsPage", "chat"];
+  function show(page) {
+    for (const id of pages) get(id).hidden = id !== page;
+    if (page !== "chat") openTrip = null;
+    if (page === "find") loadTrips();
+    if (page === "requestsPage") loadRequests();
+    if (page === "alertsPage") loadAlerts(true);
+  }
+
+  function showLogin() {
+    localStorage.removeItem("token");
+    openTrip = null;
+    get("app").hidden = true;
+    get("login").hidden = false;
+    get("loginMsg").innerText = "";
+  }
+
+  function showApp() {
+    get("login").hidden = true;
+    get("app").hidden = false;
+    show("find");
+    loadAlerts(false);
+  }
+
   async function callLogin(url) {
     get("loginMsg").innerText = "Please wait...";
     const response = await fetch(url, {
@@ -50,9 +101,8 @@
     const text = await response.text();
     if (url === "/verify-otp" && response.ok) {
       localStorage.setItem("token", text);
-      get("loginMsg").innerText = "Email verified!";
-      loadTrips();
-      loadRequests();
+      get("otp").value = "";
+      showApp();
     } else {
       get("loginMsg").innerText = text;
     }
@@ -62,10 +112,23 @@
 
   async function logout() {
     await fetch("/logout", { method: "POST", headers: auth() });
-    localStorage.removeItem("token");
-    get("loginMsg").innerText = "Logged out";
-    loadTrips();
-    loadRequests();
+    showLogin();
+  }
+
+  async function loadAlerts(seen) {
+    if (get("app").hidden) return;
+    const response = await fetch("/alerts", { method: "POST", headers: auth(), body: JSON.stringify({ seen }) });
+    if (response.status === 401) return showLogin();
+    if (!response.ok) return;
+    const alerts = await response.json();
+    const unread = alerts.filter(a => !a.seen).length;
+    get("alertsTab").innerText = unread ? "Alerts (" + unread + ")" : "Alerts";
+    get("alerts").innerHTML = "";
+    for (const a of alerts) {
+      const item = document.createElement("li");
+      item.innerText = a.text;
+      get("alerts").appendChild(item);
+    }
   }
 
   placeBox.addEventListener("input", () => {
@@ -93,9 +156,15 @@
     }, 500);
   });
 
+  let busy = false;
   async function act(url, data) {
+    if (busy) return;
+    busy = true;
+    document.body.style.cursor = "wait";
     const response = await fetch(url, { method: "POST", headers: auth(), body: JSON.stringify(data) });
     alert(await response.text());
+    busy = false;
+    document.body.style.cursor = "";
     loadTrips();
     loadRequests();
   }
@@ -110,11 +179,15 @@
   function addToList(trip) {
     const item = document.createElement("li");
     item.innerText = trip.name + ": " + trip.place + " on " + trip.date +
+      (trip.time ? " at " + trip.time : "") +
       (trip.seats != null ? " (" + trip.seats + " seats)" : "");
     if (trip.mine) {
       addButton(item, "Cancel trip", () => {
         if (confirm("Cancel this trip?")) act("/cancel", { tripId: trip.id });
       });
+    }
+    if (trip.mine || trip.joined) {
+      addButton(item, "Open chat", () => openChat(trip));
     } else if (trip.seats > 0) {
       addButton(item, "Request to join", () => act("/join", { tripId: trip.id }));
     }
@@ -125,11 +198,12 @@
     const name = get("studentName").value.trim();
     const place = placeBox.value.trim();
     const date = get("date").value;
+    const time = get("time").value;
     const seats = Number(get("seats").value);
     const result = get("result");
 
-    if (!name || !place || !date) {
-      result.innerText = "Please enter name, destination and date.";
+    if (!name || !place || !date || !time) {
+      result.innerText = "Please enter name, destination, date and time.";
     } else if (date < today) {
       result.innerText = "Please choose today or a future date.";
     } else if (!chosen) {
@@ -137,7 +211,7 @@
     } else if (!Number.isInteger(seats) || seats < 1 || seats > 5) {
       result.innerText = "Free seats must be 1 to 5.";
     } else {
-      const trip = { name, place, date, seats, lat: chosen.lat, lon: chosen.lon };
+      const trip = { name, place, date, time, seats, lat: chosen.lat, lon: chosen.lon };
       const response = await fetch("/trips", { method: "POST", headers: auth(), body: JSON.stringify(trip) });
       if (!response.ok) {
         result.innerText = await response.text();
@@ -148,16 +222,14 @@
       result.innerText = matches.length === 0
         ? "Trip posted! No matches yet."
         : "Trip posted! Also going: " + matches.map(m => m.name).join(", ");
-      get("studentName").value = "";
-      placeBox.value = "";
-      get("date").value = "";
-      get("seats").value = "";
+      for (const id of ["studentName", "place", "date", "time", "seats"]) get(id).value = "";
       chosen = null;
     }
   }
 
   async function loadTrips() {
     const response = await fetch("/trips", { headers: auth() });
+    if (!response.ok) return;
     const trips = await response.json();
     get("list").innerHTML = "";
     for (const trip of trips) addToList(trip);
@@ -169,13 +241,53 @@
     if (!response.ok) return;
     for (const r of await response.json()) {
       const item = document.createElement("li");
-      item.innerText = "A student wants to join: " + r.place;
+      item.innerText = r.who + " wants to join: " + r.place;
       addButton(item, "Accept", () => act("/decide", { requestId: r.id, accept: true }));
       addButton(item, "Reject", () => act("/decide", { requestId: r.id, accept: false }));
       get("requests").appendChild(item);
     }
   }
 
-  loadTrips();
-  loadRequests();
+  let openTrip = null;
+
+  function openChat(trip) {
+    openTrip = trip.id;
+    get("chatTitle").innerText = "Chat: " + trip.place + ", " + trip.date;
+    get("messages").innerHTML = "";
+    show("chat");
+    loadMessages();
+      }
+
+  function closeChat() {
+    show("find");
+  }
+
+  async function loadMessages() {
+    const tripId = openTrip;
+    if (tripId === null) return;
+    const response = await fetch("/messages", { method: "POST", headers: auth(), body: JSON.stringify({ tripId }) });
+    if (tripId !== openTrip) return;
+    if (!response.ok) return closeChat();
+    const messages = await response.json();
+    get("messages").innerHTML = "";
+    for (const m of messages) {
+      const item = document.createElement("li");
+      item.innerText = m.sender + " (" + m.at + "): " + m.text;
+      get("messages").appendChild(item);
+    }
+  }
+
+  async function sendMessage() {
+    const text = get("chatText").value.trim();
+    if (!text || openTrip === null) return;
+    const response = await fetch("/send", { method: "POST", headers: auth(), body: JSON.stringify({ tripId: openTrip, text }) });
+    if (!response.ok) return alert(await response.text());
+    get("chatText").value = "";
+    loadMessages();
+  }
+
+  setInterval(loadMessages, 3000); // polling
+  setInterval(() => loadAlerts(false), 5000);
+  if (localStorage.getItem("token")) showApp();
+  else showLogin();
 </script>
