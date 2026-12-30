@@ -107,7 +107,7 @@ const server = http.createServer(async (req, res) => {
       res.setHeader("Content-Type", "application/json");
       res.end(JSON.stringify(result.rows));
 
-    } else if (["/trips", "/join", "/requests", "/decide", "/cancel", "/messages", "/send", "/alerts"].includes(req.url)) {
+    } else if (["/trips", "/join", "/requests", "/decide", "/cancel", "/messages", "/send", "/alerts", "/leave"].includes(req.url)) {
       if (!email) return reply(res, 401, "Please verify your email first");
 
       if (req.url === "/trips") {
@@ -142,6 +142,22 @@ const server = http.createServer(async (req, res) => {
         const result = await pool.query(
           "SELECT text, seen FROM notifications WHERE email = $1 ORDER BY id DESC LIMIT 20", [email]);
         reply(res, 200, JSON.stringify(result.rows));
+
+      } else if (req.url === "/leave") {
+        const { tripId } = await readBody(req);
+        if (!Number.isInteger(tripId)) return reply(res, 400, "Invalid trip");
+        // one statement: remove the rider and free the seat together
+        const left = await pool.query(
+          `WITH gone AS (
+             DELETE FROM join_requests WHERE trip_id = $1 AND requester_email = $2 AND status = 'accepted'
+             RETURNING trip_id)
+           UPDATE trips SET seats = seats + 1 FROM gone WHERE trips.id = gone.trip_id
+           RETURNING trips.owner_email, trips.place`,
+          [tripId, email]
+        );
+        if (left.rowCount === 0) return reply(res, 400, "You are not on this trip");
+        await notify(left.rows[0].owner_email, "A rider left your trip to " + left.rows[0].place);
+        reply(res, 200, "You left the trip");
 
       } else if (req.url === "/join") {
         const { tripId } = await readBody(req);

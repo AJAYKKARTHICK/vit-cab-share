@@ -221,6 +221,9 @@
     }
     if (trip.mine || trip.joined) {
       addButton(item, "Open chat", () => openChat(trip));
+      if (trip.joined) addButton(item, "Leave trip", () => {
+        if (confirm("Leave this trip?")) act("/leave", { tripId: trip.id });
+      });
     } else if (trip.seats > 0) {
       addButton(item, "Request to join", () => act("/join", { tripId: trip.id }));
     }
