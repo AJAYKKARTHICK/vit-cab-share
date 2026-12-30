@@ -227,6 +227,10 @@
     } else if (trip.seats > 0) {
       addButton(item, "Request to join", () => act("/join", { tripId: trip.id }));
     }
+    if (!trip.mine) addButton(item, "Report", () => {
+      const reason = prompt("What is wrong with this trip?");
+      if (reason !== null) act("/report", { tripId: trip.id, reason });
+    });
     get("list").appendChild(item);
   }
 

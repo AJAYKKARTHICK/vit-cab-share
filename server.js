@@ -107,7 +107,7 @@ const server = http.createServer(async (req, res) => {
       res.setHeader("Content-Type", "application/json");
       res.end(JSON.stringify(result.rows));
 
-    } else if (["/trips", "/join", "/requests", "/decide", "/cancel", "/messages", "/send", "/alerts", "/leave"].includes(req.url)) {
+    } else if (["/trips", "/join", "/requests", "/decide", "/cancel", "/messages", "/send", "/alerts", "/leave", "/report"].includes(req.url)) {
       if (!email) return reply(res, 401, "Please verify your email first");
 
       if (req.url === "/trips") {
@@ -158,6 +158,25 @@ const server = http.createServer(async (req, res) => {
         if (left.rowCount === 0) return reply(res, 400, "You are not on this trip");
         await notify(left.rows[0].owner_email, "A rider left your trip to " + left.rows[0].place);
         reply(res, 200, "You left the trip");
+
+      } else if (req.url === "/report") {
+        const { tripId, reason } = await readBody(req);
+        const why = String(reason || "").trim();
+        if (!Number.isInteger(tripId) || why.length < 5 || why.length > 500) {
+          return reply(res, 400, "Write a reason of 5 to 500 characters");
+        }
+        // keeps a copy of the details, so the report survives if the trip is deleted
+        const saved = await pool.query(
+          `INSERT INTO reports (trip_id, reporter_email, owner_email, place, reason)
+           SELECT id, $2::text, owner_email, place, $3::text FROM trips
+           WHERE id = $1 AND owner_email <> $2::text
+           ON CONFLICT DO NOTHING`,
+          [tripId, email, why]
+        );
+        if (saved.rowCount === 0) return reply(res, 400, "Already reported, or you can't report this trip");
+        sendMail(process.env.MAIL_USER, "Cab Share report", "Trip " + tripId + " was reported: " + why)
+          .catch((error) => console.log(error.message));
+        reply(res, 201, "Report sent. Thank you.");
 
       } else if (req.url === "/join") {
         const { tripId } = await readBody(req);
