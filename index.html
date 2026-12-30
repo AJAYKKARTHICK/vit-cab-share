@@ -1,16 +1,39 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@700;800&family=Manrope:wght@500;700&display=swap">
 <style>
-  body { font-family: Arial, sans-serif; max-width: 400px; margin: 20px auto; padding: 0 15px; }
-  input, button { display: block; width: 100%; box-sizing: border-box; padding: 10px; margin-bottom: 10px; font-size: 16px; }
-  button { background: royalblue; color: white; border: none; border-radius: 6px; }
-  li { margin-bottom: 8px; }
-  #suggestions li { cursor: pointer; border: 1px solid #ccc; border-radius: 6px; padding: 8px; list-style: none; }
-  nav { display: flex; gap: 6px; }
+  :root { --ink:#2a0f14; --deep:#7a1f33; --coral:#ff7a59; --gold:#ffd27a; --red:#c2334d; --bg:#fdf3f1; --line:#f2d3cc; }
+  body { font-family: Manrope, Arial, sans-serif; background: var(--bg); color: var(--ink); max-width: 420px; margin: 0 auto; padding: 0 16px 90px; }
+  h1, h2 { font-family: "Bricolage Grotesque", Arial, sans-serif; }
   [hidden] { display: none !important; }
+  .hero { margin: 0 -16px 20px; padding: 28px 24px; border-radius: 0 0 28px 28px; color: #fff;
+    background: radial-gradient(circle at 85% 15%, var(--coral) 0, transparent 45%), linear-gradient(150deg, var(--ink), var(--deep)); }
+  .hero h1 { margin: 0; font-size: 32px; }
+  .hero p { margin: 8px 0 0; color: #ffd9d0; }
+  .road { border-top: 4px dashed #ffffff55; margin-top: 22px; }
+  input, button { display: block; width: 100%; box-sizing: border-box; min-height: 48px; margin-bottom: 10px; border-radius: 14px; font: inherit; }
+  input { border: 2px solid var(--line); padding: 0 14px; background: #fff; color: var(--ink); }
+  button { border: 0; background: var(--red); color: #fff; font-weight: 700; cursor: pointer; }
+  button.quiet { background: transparent; color: var(--red); }
+  ul { list-style: none; padding: 0; }
+  li { background: #fff; border-radius: 18px; padding: 14px 16px; margin-bottom: 12px; box-shadow: 0 8px 20px #7a1f3315; overflow-wrap: anywhere; }
+  li h3 { margin: 4px 0; font-size: 20px; }
+  .from { font-size: 12px; color: #7a5a60; }
+  .meta { border-top: 2px dashed var(--line); margin-top: 10px; padding-top: 10px; font-size: 14px; }
+  li button { margin: 10px 0 0; background: var(--ink); }
+  #suggestions li { cursor: pointer; padding: 10px; margin-bottom: 6px; }
+  #messages li { width: fit-content; max-width: 80%; }
+  #messages li.mine { margin-left: auto; background: var(--red); color: #fff; }
+  nav { position: fixed; bottom: 0; left: 0; right: 0; display: flex; gap: 4px; padding: 8px; background: #fff; box-shadow: 0 -4px 16px #0001; }
+  nav button { margin: 0; background: transparent; color: var(--ink); }
+  nav button.on { background: #ffe6e0; color: var(--red); }
 </style>
 
-<h1>VIT Cab Share</h1>
+<header class="hero">
+  <h1>VIT Cab Share</h1>
+  <p>Split the cab. Share the ride.</p>
+  <div class="road"></div>
+</header>
 
 <section id="login" hidden>
   <p>Verify your VIT email to continue.</p>
@@ -23,13 +46,13 @@
 
 <div id="app" hidden>
   <nav>
-    <button onclick="show('find')">Find</button>
-    <button onclick="show('post')">Post</button>
-    <button onclick="show('requestsPage')">Requests</button>
-    <button id="alertsTab" onclick="show('alertsPage')">Alerts</button>
+    <button id="tab-find" onclick="show('find')">Find</button>
+    <button id="tab-post" onclick="show('post')">Post</button>
+    <button id="tab-requestsPage" onclick="show('requestsPage')">Requests</button>
+    <button id="alertsTab" class="tab-alerts" onclick="show('alertsPage')">Alerts</button>
   </nav>
 
-  <section id="find"><h2>Available trips</h2><ul id="list"></ul><button onclick="logout()">Logout</button></section>
+  <section id="find"><h2>Available trips</h2><ul id="list"></ul><button class="quiet" onclick="logout()">Logout</button></section>
 
   <section id="post" hidden>
     <input id="studentName" placeholder="Your name" maxlength="50">
@@ -71,6 +94,9 @@
   const pages = ["find", "post", "requestsPage", "alertsPage", "chat"];
   function show(page) {
     for (const id of pages) get(id).hidden = id !== page;
+    document.querySelectorAll("nav button").forEach(b => b.classList.remove("on"));
+    const tab = page === "alertsPage" ? get("alertsTab") : get("tab-" + page);
+    if (tab) tab.classList.add("on");
     if (page !== "chat") openTrip = null;
     if (page === "find") loadTrips();
     if (page === "requestsPage") loadRequests();
@@ -178,9 +204,16 @@
 
   function addToList(trip) {
     const item = document.createElement("li");
-    item.innerText = trip.name + ": " + trip.place + " on " + trip.date +
-      (trip.time ? " at " + trip.time : "") +
-      (trip.seats != null ? " (" + trip.seats + " seats)" : "");
+    const add = (tag, text, cls) => {
+      const element = document.createElement(tag);
+      element.innerText = text;
+      element.className = cls;
+      item.appendChild(element);
+    };
+    add("div", "VIT Vellore →", "from");
+    add("h3", trip.place, "");
+    add("div", trip.name + " · " + trip.date + (trip.time ? " · " + trip.time : "") +
+      (trip.seats != null ? " · " + trip.seats + " seat(s) left" : ""), "meta");
     if (trip.mine) {
       addButton(item, "Cancel trip", () => {
         if (confirm("Cancel this trip?")) act("/cancel", { tripId: trip.id });
@@ -272,7 +305,8 @@
     get("messages").innerHTML = "";
     for (const m of messages) {
       const item = document.createElement("li");
-      item.innerText = m.sender + " (" + m.at + "): " + m.text;
+      item.innerText = (m.mine ? "" : m.sender + ": ") + m.text + "\n" + m.at;
+      if (m.mine) item.className = "mine";
       get("messages").appendChild(item);
     }
   }

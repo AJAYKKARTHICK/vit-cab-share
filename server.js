@@ -193,10 +193,10 @@ const server = http.createServer(async (req, res) => {
           reply(res, 201, "Sent");
         } else {
           const result = await pool.query(
-            `SELECT split_part(sender_email, '.', 1) AS sender, text,
+            `SELECT split_part(sender_email, '.', 1) AS sender, text, sender_email = $2 AS mine,
              to_char(sent_at AT TIME ZONE 'Asia/Kolkata', 'DD Mon HH24:MI') AS at
              FROM messages WHERE trip_id = $1 ORDER BY id`,
-            [tripId]
+            [tripId, email]
           );
           reply(res, 200, JSON.stringify(result.rows));
         }
