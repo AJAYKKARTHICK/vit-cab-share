@@ -13,6 +13,15 @@ const mailer = nodemailer.createTransport({
   auth: { user: process.env.MAIL_USER, pass: process.env.MAIL_PASS }
 });
 const otps = new Map(); // email -> OTP details
+const hits = new Map(); // limit name -> times it was used
+
+// true if this key was already used `max` times within the last `minutes`
+function tooMany(key, max, minutes) {
+  const recent = (hits.get(key) || []).filter((t) => Date.now() - t < minutes * 60000);
+  if (recent.length >= max) return true;
+  hits.set(key, [...recent, Date.now()]);
+  return false;
+}
 
 async function readBody(req) {
   let body = "";
@@ -64,6 +73,10 @@ const server = http.createServer(async (req, res) => {
       } else if (req.url === "/send-otp") {
         if (saved && Date.now() - saved.sentAt < 60000) {
           return reply(res, 429, "Wait a minute before trying again");
+        }
+        const ip = req.socket.remoteAddress;
+        if (tooMany("ip:" + ip, 10, 15) || tooMany("mail:" + address, 5, 60) || tooMany("all", 200, 1440)) {
+          return reply(res, 429, "Too many OTP requests. Try again later.");
         }
         const otp = String(crypto.randomInt(100000, 1000000));
         otps.set(address, { otp, sentAt: Date.now(), tries: 0 });
