@@ -2,16 +2,11 @@ const http = require("http");
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
-const nodemailer = require("nodemailer");
 const { Pool } = require("pg");
 
 const pool = new Pool(
   process.env.DATABASE_URL ? { connectionString: process.env.DATABASE_URL } : {}
 );
-const mailer = nodemailer.createTransport({
-  service: "gmail",
-  auth: { user: process.env.MAIL_USER, pass: process.env.MAIL_PASS }
-});
 const otps = new Map(); // email -> OTP details
 const hits = new Map(); // limit name -> times it was used
 
@@ -38,8 +33,38 @@ function todayInIndia() {
   return new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
 }
 
-function sendMail(to, subject, text) {
-  return mailer.sendMail({ from: process.env.MAIL_USER, to, subject, text });
+// Gmail API sends over HTTPS, from our own Gmail address
+async function gmailAccessToken() {
+  const response = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    body: new URLSearchParams({
+      client_id: process.env.GMAIL_CLIENT_ID,
+      client_secret: process.env.GMAIL_CLIENT_SECRET,
+      refresh_token: process.env.GMAIL_REFRESH_TOKEN,
+      grant_type: "refresh_token"
+    })
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error("Gmail login failed: " + data.error);
+  return data.access_token; // short-lived pass
+}
+
+async function sendMail(to, subject, text) {
+  const mail = [
+    "From: VIT Cab Share <" + process.env.MAIL_USER + ">",
+    "To: " + to,
+    "Subject: " + subject,
+    "MIME-Version: 1.0",
+    "Content-Type: text/plain; charset=utf-8",
+    "",
+    text
+  ].join("\r\n");
+  const response = await fetch("https://gmail.googleapis.com/gmail/v1/users/me/messages/send", {
+    method: "POST",
+    headers: { Authorization: "Bearer " + await gmailAccessToken(), "content-type": "application/json" },
+    body: JSON.stringify({ raw: Buffer.from(mail).toString("base64url") })
+  });
+  if (!response.ok) throw new Error("Email failed: " + (await response.text()));
 }
 
 // in-app alert now, email in the background so the user is not kept waiting
@@ -74,7 +99,7 @@ const server = http.createServer(async (req, res) => {
         if (saved && Date.now() - saved.sentAt < 60000) {
           return reply(res, 429, "Wait a minute before trying again");
         }
-        const ip = req.socket.remoteAddress;
+        const ip = req.headers["x-forwarded-for"]?.split(",")[0].trim() || req.socket.remoteAddress;
         if (tooMany("ip:" + ip, 10, 15) || tooMany("mail:" + address, 5, 60) || tooMany("all", 200, 1440)) {
           return reply(res, 429, "Too many OTP requests. Try again later.");
         }
@@ -296,4 +321,5 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(3000, () => console.log("Server running at http://localhost:3000"));
+const port = process.env.PORT || 3000; // the host chooses the port
+server.listen(port, () => console.log("Server running on port " + port));
