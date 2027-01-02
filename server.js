@@ -311,6 +311,10 @@ const server = http.createServer(async (req, res) => {
         reply(res, 200, accept ? "Accepted" : "Rejected");
       }
 
+    } else if (["/manifest.json", "/icon-192.png", "/icon-512.png"].includes(req.url)) {
+      res.setHeader("Content-Type", req.url.endsWith(".png") ? "image/png" : "application/manifest+json");
+      res.end(fs.readFileSync(path.join(__dirname, req.url.slice(1))));
+
     } else {
       const page = req.url === "/privacy" ? "privacy.html" : "index.html";
       res.setHeader("Content-Type", "text/html; charset=utf-8");
@@ -324,4 +328,3 @@ const server = http.createServer(async (req, res) => {
 
 const port = process.env.PORT || 3000; // the host chooses the port
 server.listen(port, () => console.log("Server running on port " + port));
-

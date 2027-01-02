@@ -1,4 +1,9 @@
 <meta charset="utf-8">
+<title>VIT Cab Share</title>
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" href="/icon-192.png">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<meta name="theme-color" content="#7a1f33">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@700;800&family=Manrope:wght@500;700&display=swap">
 <style>
@@ -27,6 +32,15 @@
   nav { position: fixed; bottom: 0; left: 0; right: 0; display: flex; gap: 4px; padding: 8px; background: #fff; box-shadow: 0 -4px 16px #0001; }
   nav button { margin: 0; background: transparent; color: var(--ink); }
   nav button.on { background: #ffe6e0; color: var(--red); }
+  button:disabled { opacity: 0.6; cursor: wait; }
+  button:active { transform: scale(0.98); }
+  #list:empty::after { content: "No rides yet. Post the first one!"; }
+  #requests:empty::after { content: "No requests right now."; }
+  #alerts:empty::after { content: "You're all caught up."; }
+  #messages:empty::after { content: "No messages yet. Say hi!"; }
+  ul:not(#suggestions):empty::after { display: block; text-align: center; padding: 32px 0; color: #7a5a60; }
+  #toast { position: fixed; left: 16px; right: 16px; bottom: 88px; max-width: 388px; margin: auto; padding: 14px 16px;
+    border-radius: 14px; background: var(--ink); color: #fff; text-align: center; z-index: 10; }
 </style>
 
 <header class="hero">
@@ -77,6 +91,8 @@
     <button onclick="closeChat()">Back</button>
   </section>
 </div>
+
+<div id="toast" role="status" hidden></div>
 
 <script>
   let chosen = null;
@@ -189,7 +205,7 @@
     busy = true;
     document.body.style.cursor = "wait";
     const response = await fetch(url, { method: "POST", headers: auth(), body: JSON.stringify(data) });
-    alert(await response.text());
+    toast(await response.text());
     busy = false;
     document.body.style.cursor = "";
     loadTrips();
@@ -323,14 +339,46 @@
     const text = get("chatText").value.trim();
     if (!text || openTrip === null) return;
     const response = await fetch("/send", { method: "POST", headers: auth(), body: JSON.stringify({ tripId: openTrip, text }) });
-    if (!response.ok) return alert(await response.text());
+    if (!response.ok) return toast(await response.text());
     get("chatText").value = "";
     loadMessages();
   }
+
+  let toastTimer;
+  function toast(message) {
+    get("toast").innerText = message;
+    get("toast").hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => get("toast").hidden = true, 3500);
+  }
+
+  // disables the tapped button while its action is running
+  let tapped;
+  document.addEventListener("click", (event) => { tapped = event.target.closest("button"); }, true);
+  function withLoading(action) {
+    return async (...args) => {
+      const button = tapped;
+      if (button) button.disabled = true;
+      const slow = setTimeout(() => toast("Waking up the server, please wait..."), 4000);
+      try {
+        await action(...args);
+      } catch (error) {
+        busy = false;
+        document.body.style.cursor = "";
+        toast("Something went wrong. Check your internet and try again.");
+      } finally {
+        clearTimeout(slow);
+        if (button) button.disabled = false;
+      }
+    };
+  }
+  act = withLoading(act);
+  callLogin = withLoading(callLogin);
+  postTrip = withLoading(postTrip);
+  sendMessage = withLoading(sendMessage);
 
   setInterval(loadMessages, 3000); // polling
   setInterval(() => loadAlerts(false), 5000);
   if (localStorage.getItem("token")) showApp();
   else showLogin();
 </script>
-
