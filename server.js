@@ -1,4 +1,4 @@
-const http = require("http");
+]const http = require("http");
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
@@ -312,8 +312,9 @@ const server = http.createServer(async (req, res) => {
       }
 
     } else {
+      const page = req.url === "/privacy" ? "privacy.html" : "index.html";
       res.setHeader("Content-Type", "text/html; charset=utf-8");
-      res.end(fs.readFileSync(path.join(__dirname, "index.html")));
+      res.end(fs.readFileSync(path.join(__dirname, page)));
     }
   } catch (error) {
     console.log(error.message);
@@ -323,3 +324,4 @@ const server = http.createServer(async (req, res) => {
 
 const port = process.env.PORT || 3000; // the host chooses the port
 server.listen(port, () => console.log("Server running on port " + port));
+

@@ -42,6 +42,7 @@
   <input id="otp" placeholder="Enter OTP">
   <button onclick="verifyOtp()">Verify</button>
   <p id="loginMsg"></p>
+  <p><a href="/privacy">Privacy policy</a></p>
 </section>
 
 <div id="app" hidden>
@@ -332,3 +333,4 @@
   if (localStorage.getItem("token")) showApp();
   else showLogin();
 </script>
+
