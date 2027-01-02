@@ -73,6 +73,12 @@ async function notify(to, message) {
   sendMail(to, "VIT Cab Share", message).catch((error) => console.log(error.message));
 }
 
+// SQL for the distance in km between two points
+function km(latA, lonA, latB, lonB) {
+  return `6371 * acos(LEAST(1, cos(radians(${latA})) * cos(radians(${latB})) * cos(radians(${lonB}) - radians(${lonA}))
+    + sin(radians(${latA})) * sin(radians(${latB}))))`;
+}
+
 const server = http.createServer(async (req, res) => {
   try {
     const isPost = req.method === "POST";
@@ -120,19 +126,27 @@ const server = http.createServer(async (req, res) => {
 
     } else if (req.url === "/trips" && !isPost) {
       if (!email) return reply(res, 401, "Please verify your email first");
+      const woman = (await pool.query("SELECT 1 FROM profiles WHERE email = $1 AND gender = 'woman'", [email])).rowCount > 0;
+      // girls-only trips are sent only to women (and their owner)
       const result = await pool.query(
-        `SELECT id, name, place, to_char(travel_date, 'YYYY-MM-DD') AS date,
-         to_char(travel_time, 'HH24:MI') AS time, seats,
+        `SELECT id, name, from_place AS "from", place, to_char(travel_date, 'YYYY-MM-DD') AS date,
+         to_char(travel_time, 'HH24:MI') AS time, seats, girls_only AS "girlsOnly",
          COALESCE(owner_email = $2, false) AS mine,
-         EXISTS (SELECT 1 FROM join_requests r WHERE r.trip_id = trips.id
-                 AND r.requester_email = $2 AND r.status = 'accepted') AS joined
-         FROM trips WHERE travel_date >= $1 ORDER BY travel_date, travel_time`,
-        [todayInIndia(), email]
+         EXISTS (SELECT 1 FROM join_requests r WHERE r.trip_id = t.id
+                 AND r.requester_email = $2 AND r.status = 'accepted') AS joined,
+         (owner_email <> $2 AND seats > 0 AND EXISTS (SELECT 1 FROM trips m WHERE m.owner_email = $2
+           AND m.travel_date = t.travel_date
+           AND abs(extract(epoch FROM m.travel_time - t.travel_time)) <= 3600
+           AND ${km("m.lat", "m.lon", "t.lat", "t.lon")} <= 2
+           AND ${km("m.from_lat", "m.from_lon", "t.from_lat", "t.from_lon")} <= 2)) AS best
+         FROM trips t WHERE travel_date >= $1 AND (NOT girls_only OR $3 OR owner_email = $2)
+         ORDER BY best DESC NULLS LAST, travel_date, travel_time`,
+        [todayInIndia(), email, woman]
       );
       res.setHeader("Content-Type", "application/json");
       res.end(JSON.stringify(result.rows));
 
-    } else if (["/trips", "/join", "/requests", "/decide", "/cancel", "/messages", "/send", "/alerts", "/leave", "/report"].includes(req.url)) {
+    } else if (["/trips", "/join", "/requests", "/decide", "/cancel", "/messages", "/send", "/alerts", "/leave", "/report", "/profile"].includes(req.url)) {
       if (!email) return reply(res, 401, "Please verify your email first");
 
       if (req.url === "/trips") {
@@ -147,17 +161,34 @@ const server = http.createServer(async (req, res) => {
         if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(trip.time)) {
           return reply(res, 400, "Choose a departure time");
         }
-        // same date, within 1 hour and 2 km
+        if (!trip.from?.trim() || trip.from.length > 200 ||
+            typeof trip.fromLat !== "number" || typeof trip.fromLon !== "number") {
+          return reply(res, 400, "Choose a starting point");
+        }
+        const girlsOnly = trip.girlsOnly === true;
+        const woman = (await pool.query("SELECT 1 FROM profiles WHERE email = $1 AND gender = 'woman'", [email])).rowCount > 0;
+        if (girlsOnly && !woman) return reply(res, 403, "Only women can post girls-only rides");
+        const repeat = await pool.query(
+          `SELECT 1 FROM trips WHERE owner_email = $1 AND travel_date = $2 AND travel_time = $3
+           AND from_place = $4 AND place = $5`,
+          [email, trip.date, trip.time, trip.from, trip.place]
+        );
+        if (repeat.rowCount > 0) return reply(res, 400, "You already posted this trip");
+
+        // same date, within 1 hour, and both ends within 2 km
         const matches = await pool.query(
           `SELECT name FROM trips WHERE travel_date = $3
            AND abs(extract(epoch FROM travel_time - $4::time)) <= 3600
-           AND 6371 * acos(LEAST(1, cos(radians($1)) * cos(radians(lat)) * cos(radians(lon) - radians($2))
-           + sin(radians($1)) * sin(radians(lat)))) <= 2`,
-          [trip.lat, trip.lon, trip.date, trip.time]
+           AND ${km("$1::float8", "$2::float8", "lat", "lon")} <= 2
+           AND ${km("$5::float8", "$6::float8", "from_lat", "from_lon")} <= 2
+           AND (NOT girls_only OR $7)`,
+          [trip.lat, trip.lon, trip.date, trip.time, trip.fromLat, trip.fromLon, woman]
         );
         await pool.query(
-          "INSERT INTO trips (name, place, travel_date, travel_time, lat, lon, owner_email, seats) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
-          [trip.name, trip.place, trip.date, trip.time, trip.lat, trip.lon, email, trip.seats]
+          `INSERT INTO trips (name, place, travel_date, travel_time, lat, lon, owner_email, seats,
+           from_place, from_lat, from_lon, girls_only) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+          [trip.name, trip.place, trip.date, trip.time, trip.lat, trip.lon, email, trip.seats,
+           trip.from, trip.fromLat, trip.fromLon, girlsOnly]
         );
         reply(res, 201, JSON.stringify(matches.rows));
 
@@ -203,6 +234,14 @@ const server = http.createServer(async (req, res) => {
           .catch((error) => console.log(error.message));
         reply(res, 201, "Report sent. Thank you.");
 
+      } else if (req.url === "/profile") {
+        const { gender } = await readBody(req);
+        if (["woman", "man"].includes(gender)) { // saved once, cannot be changed
+          await pool.query("INSERT INTO profiles (email, gender) VALUES ($1, $2) ON CONFLICT DO NOTHING", [email, gender]);
+        }
+        const found = await pool.query("SELECT gender FROM profiles WHERE email = $1", [email]);
+        reply(res, 200, JSON.stringify({ gender: found.rows[0]?.gender || null }));
+
       } else if (req.url === "/join") {
         const { tripId } = await readBody(req);
         if (!Number.isInteger(tripId)) return reply(res, 400, "Invalid trip");
@@ -210,6 +249,7 @@ const server = http.createServer(async (req, res) => {
           `INSERT INTO join_requests (trip_id, requester_email)
            SELECT id, $2::text FROM trips
            WHERE id = $1 AND owner_email <> $2::text AND seats > 0 AND travel_date >= $3
+           AND (NOT girls_only OR EXISTS (SELECT 1 FROM profiles WHERE email = $2::text AND gender = 'woman'))
            ON CONFLICT DO NOTHING RETURNING trip_id`,
           [tripId, email, todayInIndia()]
         );
